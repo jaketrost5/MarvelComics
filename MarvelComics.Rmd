@@ -1,0 +1,415 @@
+---
+title: "Marvel Comic Books"
+author: "Jake Trost"
+date: "2025-11-16"
+output: 
+  pdf_document
+    
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(tidy = FALSE, size = "small", echo = FALSE)
+library(tidyverse)
+library(ggplot2)
+library(readr)
+library(stringr)
+library(lubridate)
+library(Metrics)
+```
+
+## Executive Summary {.build .bigger}
+
+This project analyzes over 5,600 Marvel comic book issues to understand which factors influence listed market price. After data cleaning, feature engineering, and exploratory analysis, I built a regression model to evaluate how publication year, rating, and creator involvement relate to pricing. The model achieved an RMSE of ~$0.64, indicating moderate predictive accuracy. This project demonstrates my ability to clean messy real-world data, build interpretable models, and translate results into business-ready insights.
+
+
+## Predicting Comic Book Prices Using Metadata (Marvel Dataset) {.build .bigger}
+
+Intro and Problem
+
+This dataset includes thousands of Marvel comics with metadata such as writer, penciler, rating, publication date, and price. Comic prices vary widely across issues, and the goal is to determine whether these metadata features can predict listed price. This project cleans and transforms the data, performs exploratory analysis, and builds a regression model to understand which factors matter most.
+
+Question:
+**Given the cleaned dataset, can we accurately predict the market price of a comic book using its metadata and publication characteristics?**
+
+
+
+
+## The Data{.bigger}
+
+```{r load data, echo=TRUE}
+df <- read.csv("C:/Users/jaket/Documents/Marvel_Comics.csv")
+head(df, 2)
+```
+
+## General Cleanup {.build .bigger}
+```{r column spacing, echo=TRUE}
+
+df1 <- df %>%
+  select(comic_name,issue_title,publish_date,penciler,
+         writer,cover_artist, Rating, Format, Price) #issue description not needed for current goals
+
+##Spacing cleanup 
+df1 <- df1 %>%
+  mutate(
+    comic_name = comic_name %>% str_squish() %>% str_to_title(),
+    issue_title = issue_title %>% str_squish() %>% str_to_title(),
+    writer = writer %>% str_squish() %>% str_to_title(),
+    cover_artist = cover_artist %>% str_squish() %>% str_to_title(),
+    Format = Format %>% str_squish() %>% str_to_title(),
+    Rating = Rating %>% str_squish() %>% str_to_upper(),
+    Price = Price %>% str_squish() %>% str_to_lower() %>% trimws()%>%tolower())
+
+```
+```{r colsums, echo = TRUE}
+colSums(is.na(df)) #We got lucky here
+
+```
+
+## Ratings{.big}
+
+Comic book ratings in this dataset show a heavy imbalance, with the majority of issues falling under the UNRATED, T, and T+ categories. This is expected for modern Marvel publications, where many digital releases default to “Unrated” and most physical issues target teen audiences. Higher-restriction categories such as MAX/Explicit and Parental Advisory represent a much smaller share of the catalog. This uneven distribution is important for modeling because it affects the statistical power of each rating group—common ratings contribute more information to the model, while rare ratings may introduce noise or weak coefficients. Understanding these rating patterns helps explain why rating has predictive value but does not fully account for price differences on its own. 
+
+```{r unique value check, echo=TRUE}
+
+unique(df1$Rating)
+
+ 
+```
+
+
+
+
+
+
+
+```{r ratings column,echo=TRUE,}
+
+df1 <- df1 %>%
+  mutate(
+    # Just a precaution
+    rating_clean = Rating %>%
+      str_squish() %>%
+      str_to_upper(),
+
+    
+    rating = case_when(
+      
+      rating_clean == "ALL AGES" ~ "ALL AGES",
+      
+      rating_clean %in% c("A", "RATED A", "AGES 9+", "AGES 10 & UP") ~ "A (9+)",
+
+      rating_clean %in% c("T+", "RATED T+", "MARVEL PSR+") ~ "T+",
+
+      rating_clean %in% c("T", "RATED T", "MARVEL PSR") ~ "T",
+
+      rating_clean %in% c("PARENTAL ADVISORY",
+                          "PARENTAL SUPERVISION",
+                          "PARENTAL ADVISORYSLC",
+                          "PARENTAL GUIDANCE") ~ "PARENTAL ADVISORY",
+
+      rating_clean %in% c("MAX",
+                          "EXPLICIT CONTENT",
+                          "PARENTAL ADVISORY/EXPLICIT CONTENT",
+                          "MATURE") ~ "MAX / EXPLICIT",
+      
+      rating_clean %in% c("NONE", "NO RATING", "NOT IN ORACLE") ~ "UNRATED",
+
+      
+      TRUE ~ "OTHER"
+    )
+  )
+```
+
+## Ratings Cleanup Result 
+
+
+```{r echo = TRUE, include = TRUE, }
+
+df1 %>% count(rating, sort =TRUE)
+
+```
+
+
+
+
+
+
+## Format
+
+The Format column contained a wide variety of text labels describing how each comic was published—everything from single-issue comics to hardcovers, digital releases, graphic novels, magazines, and more. Many of these labels were inconsistently formatted, duplicated under slightly different names, or embedded within longer strings (e.g., “Digital Infinity Comic #1”). To make this feature usable for analysis and modeling, I standardized all format values into a smaller, consistent set of categories.
+
+First, I created a format_clean version of the text by trimming whitespace, squishing multiple spaces, and converting everything to uppercase. Then, using a case_when() mapping, I grouped similar or related formats together. For example, both “COMIC” and “INFINITE COMIC” were mapped to COMIC, anything containing the word “DIGITAL” was mapped to DIGITAL COMIC, and “TRADE PAPERBACK,” “MAGAZINE,” “HARDCOVER,” “GRAPHIC NOVEL,” and “DIGEST” were each assigned their own standardized labels. Records with empty or “None” values were classified as UNSPECIFIED, while anything not fitting a known category was assigned to OTHER.
+```{r format column, echo=TRUE}
+unique(df1$Format)
+```
+
+```{r format column2, echo = TRUE}
+df1 <- df1 %>%
+  mutate(
+    # Clean raw text (trim + uppercase)
+    format_clean = Format %>%
+      str_squish() %>%
+      str_to_upper(),
+
+    # Map into standardized categories
+    Format = case_when(
+      format_clean %in% c("COMIC", "INFINITE COMIC") ~ "COMIC",
+      str_detect(format_clean, "DIGITAL") ~ "DIGITAL COMIC",
+      str_detect(format_clean, "INFINITE") ~ "INFINITE COMIC",
+      format_clean == "TRADE PAPERBACK" ~ "TRADE PAPERBACK",
+      format_clean == "GRAPHIC NOVEL" ~ "GRAPHIC NOVEL",
+      format_clean == "HARDCOVER" ~ "HARDCOVER",
+      format_clean == "DIGEST" ~ "DIGEST",
+      format_clean == "MAGAZINE" ~ "MAGAZINE",
+      format_clean == "NOVEL" ~ "NOVEL",
+      format_clean %in% c("NONE", "") ~ "UNSPECIFIED",
+      TRUE ~ "OTHER"
+    )
+  )
+
+
+```
+
+## Date 
+
+The publish_date column originally appeared as character strings in various month-day-year formats. To make the dates usable for analysis, I converted them into proper date objects using mdy(), then extracted the year, month, and day into their own variables. This allowed for easier grouping, visualization, and modeling based on release timing. Any rows with dates that failed to parse were removed to ensure the dataset only included issues with valid publication information.
+
+```{r Date, echo = TRUE,results = 'hide', warning=FALSE, message=FALSE}
+df1 <- df1 %>%
+  mutate(
+    publish_date = mdy(publish_date),
+    year = year(publish_date),
+    month = month(publish_date, label = TRUE, abbr = TRUE),
+    day = day(publish_date)
+   
+  )
+ df1 <- df1 %>%
+  filter(!is.na(publish_date))
+
+ 
+```
+
+
+
+## Final Cleanup {.bigger}
+```{r cover artist}
+df1%>% count(cover_artist, sort = TRUE)%>%head(15)
+#There are 22211 missing values
+df1 <- df1%>%
+  select(comic_name, issue_title, Price, publish_date, year, month, day, rating, cover_artist, writer, penciler, Format)
+
+df_final <- df1 %>%
+  filter(cover_artist != "None", rating != "UNRATED", Format == "COMIC", !Price %in% c("free", "none"))%>%
+  mutate(price=readr::parse_number(Price))%>%
+  select(comic_name, issue_title, price, publish_date, year, month, day, rating, cover_artist, writer, penciler)
+
+
+
+```
+To prepare the data for modeling, I filtered out records with missing or unusable information. A large portion of the dataset lacked key fields—especially cover artist (over 22,000 missing entries)—and many entries had non-numeric price values such as “Free.” I kept only comics with valid cover artist information, a defined rating, a standard single-issue format, and a numeric price. This reduced the dataset to 5,693 clean rows. While this represents a significant drop, the remaining data is consistent, reliable, and sufficient for meaningful exploratory analysis and predictive modeling.
+
+## Summary{.bigger}
+
+```{r summary,echo=TRUE}
+summary(df_final)
+
+```
+
+
+
+
+
+
+
+
+
+## Exploratory Data Analysis {.build.bigger}
+
+
+## Rating Distribution
+
+Across all metadata fields, the dataset shows clear patterns in Marvel’s publishing trends. Most issues fall into the T and T+ rating categories, reflecting Marvel’s focus on teen audiences. The yearly release distribution reveals two major periods of high output—around the late 2000s and again from 2016–2020—before a decline in releases. The creator fields are similarly imbalanced: a handful of cover artists, writers, and pencilers appear extremely frequently, while most contributors appear only a few times. This long-tail distribution is typical for large comic publishers, where a small group of core creators produce the majority of mainstream issues. Together, these patterns highlight both the concentration of Marvel’s creative talent and the uneven structure of the dataset—important context when interpreting model performance and feature importance later on.
+
+```{r Distributions, echo = TRUE, include = TRUE}
+df_final %>%
+  count(rating) %>%
+  ggplot(aes(x = rating, y = n)) +
+  geom_col(fill = "steelblue") +
+  labs(
+    title = "Number of Comics by Rating",
+    x = "Rating",
+    y = "Count"
+  )
+```
+```{r Distributions2, echo = TRUE, include = TRUE}
+
+df_final %>%
+  count(year) %>%
+  ggplot(aes(x=year, y=n)) +
+  geom_col(fill = "red") +
+  labs(
+    title = "Comics Release Per Year",
+    x = "Year",
+    y = "Number of Issues"
+  
+  )
+```
+```{r Popular Artists/Writer/Penciler, include = TRUE}
+df_final%>%
+    count(cover_artist, sort = TRUE)%>%
+    slice(1:25) %>%
+    ggplot(aes(x = n, y = reorder(cover_artist, n))) +
+    geom_col(fill = "purple") +
+    labs(
+      title = "Top 25 Most Common Cover Artists",
+      x = "Number of Issues",
+      y = "Cover Artist"
+    )
+
+df_final%>%
+    count(writer, sort = TRUE)%>%
+    slice(1:25) %>%
+    ggplot(aes(x = n, y = reorder(writer, n))) +
+    geom_col(fill = "green") +
+    labs(
+      title = "Top 25 Most Common Writers",
+      x = "Number of Issues",
+      y = "Writer"
+    )    
+df_final%>%
+    count(penciler, sort = TRUE)%>%
+    slice(1:25) %>%
+    ggplot(aes(x = n, y = reorder(penciler, n))) +
+    geom_col(fill = "blue") +
+    labs(
+      title = "Top 25 Most Common Pencilers",
+      x = "Number of Issues",
+      y = "Writer"
+    )    
+
+
+
+```
+
+```{r Price Distribution, echo = TRUE}
+
+df_final <- df_final%>%
+  mutate(log_price = log(price))
+ggplot(df_final, aes(log_price)) +
+  geom_histogram(binwidth = 0.25, fill = "black", color = "white") +
+  labs(title = "Price Distribution", x = "Price ((log)$)", y = "Count") 
+  
+```
+
+
+
+## TheModel
+
+After completing exploratory analysis, I created a small set of features that capture the most consistent and interpretable information in the dataset. These included the comic’s publication year, its standardized rating category, and a writer_count variable representing the number of issues written by each contributor. While simple, these features provide a structured starting point for evaluating whether basic metadata contains enough signal to meaningfully predict comic book prices. With this cleaned and engineered dataset in place, I proceeded to build a baseline predictive model.
+
+```{r LR DataFrame, echo = TRUE, include = TRUE}
+
+df_lr <- df_final %>%
+  mutate(
+    writer_count = ave(seq_along(writer), writer, FUN = length) 
+  ) %>%
+  select(price, year, rating, writer_count)
+
+
+df_lr$rating <- as.factor(df_lr$rating)# Necessary for labels
+
+
+head(df_lr)
+```
+
+
+```{r Train/TestSet, echo = TRUE}
+set.seed(123)
+trainIndex <- sample(nrow(df_lr), 0.8 * nrow(df_lr))
+
+train <- df_lr[trainIndex, ]
+test  <- df_lr[-trainIndex, ]
+
+
+```
+
+
+
+```{r Model, echo = TRUE, include = TRUE}
+model <- lm(price ~ year + rating + writer_count, data = df_lr)
+summary(model)
+```
+
+## Model Summary
+
+
+The linear regression model explains about 27% of the variation in price, which is modest but expected given the limited metadata available. Newer comics tend to be slightly more expensive, and certain rating categories—particularly T+ and MAX/Explicit—correspond with higher prices. However, the model struggles with extreme prices and tends to pull predictions toward the middle, reflecting the clustered nature of comic pricing ($2.99–$4.99). These results suggest that metadata alone captures part of the pricing structure, but many meaningful factors—such as rarity, special editions, cover variants, storyline significance, and historical demand—are missing from the dataset.
+
+
+
+
+
+
+## The metrics {.bigger}
+
+```{r Prediction, echo = TRUE}
+predictions <-predict(model,newdata=test)
+```
+
+```{r RMSE, echo = TRUE}
+library(Metrics)
+
+rmse_value <- rmse(test$price, predictions)
+rmse_value
+
+#Predictions are about 63 cents off. 
+
+```
+## Visualize the results
+
+```{r Plot the model, echo = FALSE, include = TRUE}
+
+df_plot <- data.frame(
+  actual = test$price,
+  predicted = predictions
+)
+
+ggplot(df_plot, aes(x = actual, y = predicted)) +
+  geom_point(alpha = 0.4, color = "darkorange") +
+  geom_abline(intercept = 0, slope = 1, color = "blue", linetype = "dashed", size = 1) +
+  labs(
+    title = "Predicted vs Actual Prices",
+    x = "Actual Price ($)",
+    y = "Predicted Price ($)"
+  ) +
+  theme_minimal(base_size = 14)
+
+
+```
+
+
+## Model Evaluation 
+
+The RMSE value of approximately $0.64 indicates that the model’s predictions are usually within about 63 cents of the actual price. Considering that most comics fall between four major price points, this error range is reasonable. The predicted vs. actual plot shows that the model correctly captures the overall pricing trend but compresses outliers, which is typical when the target variable has discrete tiers rather than continuous variation.
+
+## Key Insights {.build .bigger}
+
+
+
+Metadata only partially predicts price. Features like publication year and rating contribute modestly, but major price drivers are missing from the dataset.
+
+Comic prices cluster heavily. This makes continuous prediction challenging and suggests that a classification model (price tier prediction) may perform better.
+
+Creator metadata is heavily imbalanced. A small number of writers, artists, and pencilers account for most of the dataset, limiting variation in creator-related features.
+
+Further price modeling requires richer data. True collectors’ value is influenced by variants, storyline significance, first appearances, special covers, and resale demand—none of which appear in this dataset.
+
+These insights help frame realistic expectations around the model’s performance and clarify where additional data would deliver stronger predictive power.
+
+
+
+## Conclusion
+
+This project demonstrates the complete workflow of preparing messy real-world data for analysis, exploring key patterns, and building an interpretable baseline model. After standardizing ratings and formats, engineering features, and cleaning incomplete records, I trained a linear regression model to evaluate whether basic metadata can predict comic book prices. The model achieved an RMSE of about $0.63, indicating modest accuracy within a market where prices cluster around a few fixed tiers.
+
+The results show that while publication year and rating offer some predictive value, metadata alone cannot fully explain pricing—highlighting the importance of external factors such as rarity, cover variants, collector demand, and storyline significance. Even so, this baseline model provides a meaningful foundation and points toward clear opportunities for improvement through richer data sources and more advanced modeling techniques.
